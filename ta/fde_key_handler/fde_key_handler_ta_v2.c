@@ -27,7 +27,8 @@
  * A v1 key moves to v2 by a reseal of its v1 handle, while the device is not
  * armed, to a policy that has the running boot: a system converted from TA v1
  * keeps its v1 keys until it boots measured, then moves them, see
- * open_v1_for_migration.
+ * open_v1_for_migration. A move does not arm the device; raising the counter
+ * does, once every key has moved.
  *
  * By default (CFG_FDE_V2_REQUIRE_RPMB=y) the counter is required. A development
  * build for a device without RPMB secure storage (CFG_RPMB_FS=n, or no RPMB
@@ -401,14 +402,18 @@ TEE_Result cmd_raise_counter(uint32_t types, TEE_Param params[TEE_NUM_PARAMS]) {
         EMSG("fde_key_handler: the counter does not go back");
         return TEE_ERROR_BAD_PARAMETERS;
     }
-    if (value == obj.counter)
+    if (value == obj.counter && obj.armed)
         return TEE_SUCCESS;
     if (value - obj.counter > FDE_V2_COUNTER_WINDOW) {
         EMSG("fde_key_handler: the counter goes up by at most %d",
              FDE_V2_COUNTER_WINDOW);
         return TEE_ERROR_BAD_PARAMETERS;
     }
-    return update_counter(&obj, value, false);
+    /*
+     * raising arms the device: keys are sealed with the counter, and the
+     * moves of v1 keys, which do not arm it, are over
+     */
+    return update_counter(&obj, value, true);
 }
 
 static TEE_Result check_seal_counter(const struct counter_object *obj, bool rpmb,
@@ -744,8 +749,9 @@ static bool policy_has_boot(const uint8_t *values, size_t n) {
  * measured boot once it boots one. It is allowed while the device takes v1
  * handles, as TA_CMD_KEY_DECRYPT unseals them then in any boot, and only to a
  * policy that has the running boot, as a v2 reseal must; it reveals nothing,
- * so it works once the TA is locked. The first one with RPMB arms the device,
- * which refuses v1 handles from then on.
+ * so it works once the TA is locked. It does not arm the device, which would
+ * refuse the other v1 keys of the system before they move: the device is
+ * armed once they all have, by TA_CMD_RAISE_COUNTER.
  */
 static TEE_Result open_v1_for_migration(const TEE_Param *handle_param,
                                         uint8_t *sealed, size_t sealed_size,
@@ -785,7 +791,7 @@ TEE_Result cmd_key_reseal_v2(uint32_t types, TEE_Param params[TEE_NUM_PARAMS]) {
     uint8_t rng[V2_IV_SIZE + V2_NONCE_SIZE] = { };
     size_t policy_size = 0;
     uint64_t counter = 0;
-    bool rpmb = false;
+    bool rpmb = false, from_v1 = false;
     TEE_Result res = TEE_ERROR_GENERIC;
 
     if (types != TEE_PARAM_TYPES(TEE_PARAM_TYPE_MEMREF_INPUT,
@@ -824,7 +830,8 @@ TEE_Result cmd_key_reseal_v2(uint32_t types, TEE_Param params[TEE_NUM_PARAMS]) {
         res = TEE_ERROR_OUT_OF_MEMORY;
         goto out;
     }
-    if (is_v1_handle(params[1].memref.buffer, params[1].memref.size)) {
+    from_v1 = is_v1_handle(params[1].memref.buffer, params[1].memref.size);
+    if (from_v1) {
         res = open_v1_for_migration(&params[1], params[0].memref.buffer,
                                     sealed_size, policy + 8, n, key, &out_size);
     } else {
@@ -858,7 +865,7 @@ TEE_Result cmd_key_reseal_v2(uint32_t types, TEE_Param params[TEE_NUM_PARAMS]) {
     res = v2_crypto(TEE_MODE_ENCRYPT, fresh, key, out_size, out, &out_size);
     if (res)
         goto out;
-    if (rpmb && !obj.armed) {
+    if (rpmb && !obj.armed && !from_v1) {
         res = update_counter(&obj, obj.counter, true);
         if (res)
             goto out;
