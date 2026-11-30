@@ -21,13 +21,16 @@
  * additional data. The key unseals only while the register is one of those
  * values, and, when the device has RPMB, while the counter in RPMB is not
  * above the handle's. Raising the counter retires every key sealed at a
- * lower value. A device that sealed a v2 key with RPMB is "armed": it refuses
- * v1 handles and v2 handles sealed without the counter from then on.
+ * lower value. A device that sealed a new v2 key with RPMB, or raised the
+ * counter, is "armed": it refuses v1 handles and v2 handles sealed without the
+ * counter from then on. A reseal does not arm it.
  *
  * A v1 key moves to v2 by a reseal of its v1 handle, while the device is not
  * armed, to a policy that has the running boot: a system converted from TA v1
  * keeps its v1 keys until it boots measured, then moves them, see
- * open_v1_for_migration.
+ * open_v1_for_migration. A move does not arm the device, nor does the reseal
+ * of a key that moved already; raising the counter does, once every key has
+ * moved.
  *
  * By default (CFG_FDE_V2_REQUIRE_RPMB=y) the counter is required. A development
  * build for a device without RPMB secure storage (CFG_RPMB_FS=n, or no RPMB
@@ -332,7 +335,7 @@ out:
 }
 
 /*
- * v1_handles_refused returns true once a v2 key was sealed with RPMB, and
+ * v1_handles_refused returns true once the device is armed, and
  * whenever the counter cannot be told, which includes a build that requires
  * RPMB finding none.
  */
@@ -401,14 +404,18 @@ TEE_Result cmd_raise_counter(uint32_t types, TEE_Param params[TEE_NUM_PARAMS]) {
         EMSG("fde_key_handler: the counter does not go back");
         return TEE_ERROR_BAD_PARAMETERS;
     }
-    if (value == obj.counter)
+    if (value == obj.counter && obj.armed)
         return TEE_SUCCESS;
     if (value - obj.counter > FDE_V2_COUNTER_WINDOW) {
         EMSG("fde_key_handler: the counter goes up by at most %d",
              FDE_V2_COUNTER_WINDOW);
         return TEE_ERROR_BAD_PARAMETERS;
     }
-    return update_counter(&obj, value, false);
+    /*
+     * raising arms the device: keys are sealed with the counter, and the
+     * moves of v1 keys, which do not arm it, are over
+     */
+    return update_counter(&obj, value, true);
 }
 
 static TEE_Result check_seal_counter(const struct counter_object *obj, bool rpmb,
@@ -744,8 +751,9 @@ static bool policy_has_boot(const uint8_t *values, size_t n) {
  * measured boot once it boots one. It is allowed while the device takes v1
  * handles, as TA_CMD_KEY_DECRYPT unseals them then in any boot, and only to a
  * policy that has the running boot, as a v2 reseal must; it reveals nothing,
- * so it works once the TA is locked. The first one with RPMB arms the device,
- * which refuses v1 handles from then on.
+ * so it works once the TA is locked. It does not arm the device, which would
+ * refuse the other v1 keys of the system before they move: the device is
+ * armed once they all have, by TA_CMD_RAISE_COUNTER.
  */
 static TEE_Result open_v1_for_migration(const TEE_Param *handle_param,
                                         uint8_t *sealed, size_t sealed_size,
@@ -858,11 +866,13 @@ TEE_Result cmd_key_reseal_v2(uint32_t types, TEE_Param params[TEE_NUM_PARAMS]) {
     res = v2_crypto(TEE_MODE_ENCRYPT, fresh, key, out_size, out, &out_size);
     if (res)
         goto out;
-    if (rpmb && !obj.armed) {
-        res = update_counter(&obj, obj.counter, true);
-        if (res)
-            goto out;
-    }
+    /*
+     * No reseal arms the device, of a v1 handle or of a v2 one: the v2 keys of
+     * a device not armed moved from v1 handles, or were sealed without the
+     * counter, and its other keys may still have v1 handles, which arming
+     * would refuse for good, as after a move that stopped once some keys of
+     * the system had moved. The raise arms it, once they all have.
+     */
     memcpy(params[3].memref.buffer, fresh, fresh_size);
     memcpy((uint8_t *)params[3].memref.buffer + fresh_size, out, out_size);
     params[3].memref.size = fresh_size + out_size;
