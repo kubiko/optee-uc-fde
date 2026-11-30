@@ -42,7 +42,14 @@ typedef uint32_t tee_len_t;
  * not touch RPMB, and TA_CMD_TA_VERSION reports FDE_TA_VERSION_V1.
  */
 #include <user_ta_header.h>
-#if defined(TA_FLAG_INSTANCE_KEEP_CRASHED)
+/*
+ * FDE_TA_V1_ONLY builds a v1 TA with an OP-TEE that could build v2, see
+ * CFG_FDE_TA_V1_ONLY in sub.mk.
+ */
+#ifndef FDE_TA_V1_ONLY
+#define FDE_TA_V1_ONLY 0
+#endif
+#if defined(TA_FLAG_INSTANCE_KEEP_CRASHED) && !FDE_TA_V1_ONLY
 #define FDE_TA_V2 1
 #else
 #define FDE_TA_V2 0
