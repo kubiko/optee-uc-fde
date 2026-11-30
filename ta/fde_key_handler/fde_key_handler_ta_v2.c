@@ -24,6 +24,11 @@
  * lower value. A device that sealed a v2 key with RPMB is "armed": it refuses
  * v1 handles and v2 handles sealed without the counter from then on.
  *
+ * A v1 key moves to v2 by a reseal of its v1 handle, while the device is not
+ * armed, to a policy that has the running boot: a system converted from TA v1
+ * keeps its v1 keys until it boots measured, then moves them, see
+ * open_v1_for_migration.
+ *
  * By default (CFG_FDE_V2_REQUIRE_RPMB=y) the counter is required. A development
  * build for a device without RPMB secure storage (CFG_RPMB_FS=n, or no RPMB
  * key programmed on an open board) sets CFG_FDE_V2_REQUIRE_RPMB=n: keys are
@@ -712,12 +717,61 @@ out:
 }
 
 /*
+ * policy_has_boot returns true when one of the n register values of a policy
+ * is the register of the running boot, now or earlier in the boot. A boot
+ * that measured nothing has none.
+ */
+static bool policy_has_boot(const uint8_t *values, size_t n) {
+    for (size_t v = 0; v < n; v++) {
+        const uint8_t *value = values + v * REGISTER_SIZE;
+
+        if (!_extends)
+            return false;
+        if (!memcmp(value, _register, REGISTER_SIZE))
+            return true;
+        for (uint32_t i = 0; i < _extends && i < REGISTER_HISTORY; i++) {
+            if (!memcmp(value, _history[i], REGISTER_SIZE))
+                return true;
+        }
+    }
+    return false;
+}
+
+/*
+ * open_v1_for_migration opens a key sealed with TA_CMD_KEY_ENCRYPT, for a
+ * reseal that moves it to a v2 handle: a system whose keys v1 sealed, as one
+ * converted to A/B slots while the TA was v1 or unarmed, moves them to the
+ * measured boot once it boots one. It is allowed while the device takes v1
+ * handles, as TA_CMD_KEY_DECRYPT unseals them then in any boot, and only to a
+ * policy that has the running boot, as a v2 reseal must; it reveals nothing,
+ * so it works once the TA is locked. The first one with RPMB arms the device,
+ * which refuses v1 handles from then on.
+ */
+static TEE_Result open_v1_for_migration(const TEE_Param *handle_param,
+                                        uint8_t *sealed, size_t sealed_size,
+                                        const uint8_t *values, size_t n,
+                                        uint8_t *key, size_t *out_size) {
+    if (v1_handles_refused()) {
+        EMSG("fde_key_handler: v1 keys are refused once a v2 key is sealed");
+        return TEE_ERROR_ACCESS_DENIED;
+    }
+    if (!policy_has_boot(values, n)) {
+        EMSG("fde_key_handler: a v1 key moves only to a policy of the boot measured");
+        return TEE_ERROR_ACCESS_DENIED;
+    }
+    *out_size = sealed_size;
+    return open_v1_key(handle_param->memref.buffer, handle_param->memref.size,
+                       sealed, sealed_size, key, out_size);
+}
+
+/*
  * cmd_key_reseal_v2 seals a key again, to new register values or a new
  * counter, without revealing it: the running boot has to be one the old handle
  * unseals for, now or earlier in the boot, so this works once the TA is locked,
  * as a reseal of a refresh needs, and after the register was extended past the
  * value the key unsealed at. The new counter is not below the one in RPMB, nor
- * more than FDE_V2_COUNTER_WINDOW above it.
+ * more than FDE_V2_COUNTER_WINDOW above it. The old handle may be a v1 one,
+ * see open_v1_for_migration.
  *   params[0] memref input:  the sealed key
  *   params[1] memref input:  the handle
  *   params[2] memref input:  the new policy, as for TA_CMD_KEY_ENCRYPT_V2
@@ -727,7 +781,7 @@ TEE_Result cmd_key_reseal_v2(uint32_t types, TEE_Param params[TEE_NUM_PARAMS]) {
     struct counter_object obj;
     struct key_handle_v2 *handle = NULL, *fresh = NULL;
     size_t sealed_size = 0, out_size = 0, n = 0, fresh_size = 0;
-    uint8_t *policy = NULL, *key = NULL, *out = NULL;
+    uint8_t *policy = NULL, *key = NULL, *out = NULL, *policy_copy = NULL;
     uint8_t rng[V2_IV_SIZE + V2_NONCE_SIZE] = { };
     size_t policy_size = 0;
     uint64_t counter = 0;
@@ -755,11 +809,14 @@ TEE_Result cmd_key_reseal_v2(uint32_t types, TEE_Param params[TEE_NUM_PARAMS]) {
         params[3].memref.size = fresh_size + sealed_size;
         return TEE_ERROR_SHORT_BUFFER;
     }
+    /* checked and sealed to as one copy the normal world cannot change */
+    policy_copy = TEE_Malloc(policy_size, TEE_MALLOC_FILL_ZERO);
+    if (!policy_copy)
+        return TEE_ERROR_OUT_OF_MEMORY;
+    memcpy(policy_copy, policy, policy_size);
+    policy = policy_copy;
     counter = get_le64(policy);
 
-    handle = copy_handle(&params[1]);
-    if (!handle)
-        return TEE_ERROR_BAD_PARAMETERS;
     key = TEE_Malloc(sealed_size, TEE_MALLOC_FILL_ZERO);
     out = TEE_Malloc(sealed_size, TEE_MALLOC_FILL_ZERO);
     fresh = TEE_Malloc(fresh_size, TEE_MALLOC_FILL_ZERO);
@@ -767,8 +824,18 @@ TEE_Result cmd_key_reseal_v2(uint32_t types, TEE_Param params[TEE_NUM_PARAMS]) {
         res = TEE_ERROR_OUT_OF_MEMORY;
         goto out;
     }
-    res = open_v2(handle, params[1].memref.size, params[0].memref.buffer,
-                  sealed_size, key, &out_size, true);
+    if (is_v1_handle(params[1].memref.buffer, params[1].memref.size)) {
+        res = open_v1_for_migration(&params[1], params[0].memref.buffer,
+                                    sealed_size, policy + 8, n, key, &out_size);
+    } else {
+        handle = copy_handle(&params[1]);
+        if (!handle) {
+            res = TEE_ERROR_BAD_PARAMETERS;
+            goto out;
+        }
+        res = open_v2(handle, params[1].memref.size, params[0].memref.buffer,
+                      sealed_size, key, &out_size, true);
+    }
     if (res)
         goto out;
 
@@ -807,6 +874,7 @@ out:
     TEE_Free(out);
     TEE_Free(fresh);
     TEE_Free(handle);
+    TEE_Free(policy_copy);
     return res;
 }
 

@@ -227,6 +227,42 @@ static TEE_Result do_key_crypto( TEE_OperationMode mode,
     return res;
 }
 
+/*
+ * open_v1_key opens a key sealed with TA_CMD_KEY_ENCRYPT into key, key_size
+ * bytes, for a v2 reseal that migrates it to a measured boot. The handle is
+ * copied first, so the normal world cannot change it while it is used.
+ */
+TEE_Result open_v1_key(const uint8_t *handle_buf, size_t handle_size,
+                       uint8_t *sealed, size_t sealed_size,
+                       uint8_t *key, size_t *key_size) {
+    struct key_handle handle = { };
+    size_t out_size = *key_size;
+    TEE_Result res = TEE_ERROR_GENERIC;
+
+    if (!handle_buf || handle_size != sizeof(handle) || !sealed ||
+        !sealed_size || sealed_size > MAX_BUF_SIZE || out_size < sealed_size)
+        return TEE_ERROR_BAD_PARAMETERS;
+    memcpy(&handle, handle_buf, sizeof(handle));
+    if (handle.version != KEY_HANDLE_VERSION)
+        return TEE_ERROR_BAD_PARAMETERS;
+    res = do_key_crypto(TEE_MODE_DECRYPT, sealed, sealed_size, key, &out_size,
+                        &handle);
+    memzero_explicit(&handle, sizeof(handle));
+    if (res == TEE_SUCCESS && out_size != sealed_size) {
+        memzero_explicit(key, *key_size);
+        return TEE_ERROR_SECURITY;
+    }
+    if (res == TEE_SUCCESS)
+        *key_size = out_size;
+    return res;
+}
+
+/* is_v1_handle tells a handle of TA_CMD_KEY_ENCRYPT by its size and version */
+bool is_v1_handle(const uint8_t *handle_buf, size_t handle_size) {
+    return handle_buf && handle_size == sizeof(struct key_handle) &&
+           handle_buf[0] == KEY_HANDLE_VERSION;
+}
+
 TEE_Result cmd_symmetric_key_crypto( TEE_OperationMode mode,
                        unsigned int paramTypes,
                        TEE_Param params[TEE_NUM_PARAMS]) {

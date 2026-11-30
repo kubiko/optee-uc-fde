@@ -92,6 +92,10 @@ extern TEE_Result cmd_get_counter(uint32_t types, TEE_Param params[TEE_NUM_PARAM
 extern TEE_Result cmd_raise_counter(uint32_t types, TEE_Param params[TEE_NUM_PARAMS]);
 extern TEE_Result cmd_key_reseal_v2(uint32_t types, TEE_Param params[TEE_NUM_PARAMS]);
 extern bool v1_handles_refused(void);
+extern TEE_Result open_v1_key(const uint8_t *handle_buf, size_t handle_size,
+                              uint8_t *sealed, size_t sealed_size,
+                              uint8_t *key, size_t *key_size);
+extern bool is_v1_handle(const uint8_t *handle_buf, size_t handle_size);
 
 /* Asymetric crypto operations */
 extern TEE_Result cmd_asymmetric_derive_keypair(session_ctx_t *ctx,
