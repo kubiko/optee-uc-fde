@@ -118,7 +118,7 @@ TEE_Result TA_InvokeCommandEntryPoint( void *session_context,
             return cmd_asymmetric_derive_keypair(ctx, paramTypes, params);
         case TA_CMD_ASYMMETRIC_SIGN:
             return cmd_asymmetric_sign(ctx, paramTypes, params);
-case TA_CMD_ASYMMETRIC_DECRYPT:
+        case TA_CMD_ASYMMETRIC_DECRYPT:
             return cmd_asymmetric_decrypt(ctx, paramTypes, params);
         case TA_CMD_ASYMMETRIC_GET_PUBKEY:
             return cmd_asymmetric_get_pubkey(ctx, paramTypes, params);

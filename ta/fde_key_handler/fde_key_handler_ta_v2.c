@@ -9,8 +9,9 @@
  * The measurement register is extend-only and lives as long as the TA
  * instance, which is single instance, kept alive, and kept crashed: a TA that
  * panics is not created again with an empty register before the reboot.
- * U-Boot extends it first, with the FIT it boots and the final bootargs; the
- * initrd then extends it with the system slot it maps. Each extend is
+ * U-Boot extends it first, with what it boots, a FIT, or a UKI and then the FIT
+ * of its device trees, and the final bootargs; the initrd then extends it with
+ * the system slot it maps. Each extend is
  *
  *     register = SHA-256(register || SHA-256(event))
  *
