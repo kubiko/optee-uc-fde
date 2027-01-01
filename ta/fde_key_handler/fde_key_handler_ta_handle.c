@@ -285,6 +285,7 @@ TEE_Result cmd_symmetric_key_crypto( TEE_OperationMode mode,
     size_t in_size = 0;
     uint8_t *out = NULL;
     size_t out_size = 0;
+    struct key_handle handle_copy = { };
     struct key_handle * handle = NULL;
     uint8_t *handle_buf = NULL;
     uint32_t handle_buf_size = 0;
@@ -325,7 +326,14 @@ TEE_Result cmd_symmetric_key_crypto( TEE_OperationMode mode,
       return TEE_ERROR_BAD_PARAMETERS;
     }
 
-    handle = (struct key_handle *)handle_buf;
+    /*
+     * The handle is shared memory the normal world can write while the TA
+     * runs. It is used only as a copy of its own: an encrypt that read its
+     * nonce and IV back from shared memory could be made to encrypt a chosen
+     * plaintext under the key and IV of another handle, whose keystream then
+     * opens that handle's sealed key, locked or not.
+     */
+    handle = &handle_copy;
     // generate random iv and handle for encryption operation
     if (mode == TEE_MODE_ENCRYPT) {
       // on some plartforms we can't call TEE_GenerateRandom twice in
@@ -341,6 +349,7 @@ TEE_Result cmd_symmetric_key_crypto( TEE_OperationMode mode,
       TEE_Free(rng_buf);
       handle->version = KEY_HANDLE_VERSION;
     } else {
+      memcpy(handle, handle_buf, sizeof(*handle));
       if (handle->version != KEY_HANDLE_VERSION) {
         EMSG("fde_key_handler: bad handle version %#"PRIx8, handle->version);
         return TEE_ERROR_BAD_PARAMETERS;
@@ -352,13 +361,17 @@ TEE_Result cmd_symmetric_key_crypto( TEE_OperationMode mode,
       if (out_size != in_size) {
         EMSG("fde_key_handler: output size mismatch %"PRIu64" != %"PRIu64,
              (uint64_t)out_size, (uint64_t)in_size);
-        return TEE_ERROR_SECURITY;
+        res = TEE_ERROR_SECURITY;
+        goto out;
       }
       params[2].memref.size = out_size;
       if (mode == TEE_MODE_ENCRYPT) {
+        memcpy(handle_buf, handle, sizeof(*handle));
         params[1].memref.size = sizeof(struct key_handle);
       }
     }
+out:
+    memzero_explicit(&handle_copy, sizeof(handle_copy));
     return res;
 }
 
